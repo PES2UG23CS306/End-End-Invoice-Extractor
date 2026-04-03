@@ -1,0 +1,38 @@
+# Core dependencies
+Pillow>=10.0.0
+opencv-python>=4.8.0
+numpy>=1.24.0
+
+# OCR backends (install at least one)
+easyocr>=1.7.0
+pytesseract>=0.3.10   # requires Tesseract installed: sudo apt install tesseract-ocr
+
+# LLM providers (install based on your provider)
+openai>=1.30.0               # for GPT-4o
+google-genai>=0.3.0  # for Gemini
+
+# RAG & Embeddings
+sentence-transformers>=2.7.0
+faiss-cpu>=1.7.4             # use faiss-gpu for GPU
+
+# Unit 4: Fine-tuning (install for training)
+transformers>=4.40.0
+peft>=0.10.0
+trl>=0.8.0
+datasets>=2.19.0
+accelerate>=0.29.0
+        # 4-bit quantization (Linux only)
+
+# Language detection
+langdetect>=1.0.9
+
+# Output formats
+
+openpyxl>=3.1.0
+fpdf2>=2.7.0                 # PDF generation
+
+# Web app
+streamlit>=1.33.0
+
+# Utilities
+python-dotenv>=1.0.0
