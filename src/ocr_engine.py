@@ -103,30 +103,38 @@ class OCREngine:
     def _extract_easyocr(self, image: Image.Image) -> dict:
         try:
             import easyocr
-            if self._ocr_reader is None:
-                self._ocr_reader = easyocr.Reader(["en"], gpu=False, verbose=False)
-
             import numpy as np
-            img_array = np.array(image)
-            raw_results = self._ocr_reader.readtext(img_array)
 
-            words = []
-            full_text_parts = []
+            # Quick script detection from image to decide language list
+            img_array = np.array(image.convert("L"))
+            # Default to English only — safe for all Latin scripts (EN, FR, DE, ES)
+            lang_list = ["en"]
+
+            # Check if image likely contains Devanagari by sampling pixel patterns
+            # (We detect script from a tiny OCR pass first)
+            try:
+                quick_reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+                quick_result = quick_reader.readtext(img_array)
+                quick_text = " ".join([r[1] for r in quick_result])
+                devanagari = sum(1 for c in quick_text if "\u0900" <= c <= "\u097F")
+                if devanagari > 5:
+                    lang_list = ["hi", "en"]  # Switch to Hindi mode
+            except Exception:
+                lang_list = ["en"]
+
+            if self._ocr_reader is None or getattr(self, "_ocr_langs", None) != lang_list:
+                self._ocr_reader = easyocr.Reader(lang_list, gpu=False, verbose=False)
+                self._ocr_langs = lang_list
+
+            raw_results = self._ocr_reader.readtext(img_array)
+            words, full_text_parts = [], []
             for bbox, text, confidence in raw_results:
                 if text.strip():
-                    words.append({
-                        "text": text,
-                        "bbox": bbox,
-                        "confidence": round(float(confidence), 3),
-                        "damaged": False,
-                    })
+                    words.append({"text": text, "bbox": bbox,
+                                "confidence": round(float(confidence), 3), "damaged": False})
                     full_text_parts.append(text)
 
-            return {
-                "text": "\n".join(full_text_parts),
-                "words": words,
-                "language": "en",
-            }
+            return {"text": "\n".join(full_text_parts), "words": words, "language": "en"}
         except ImportError:
             raise RuntimeError("easyocr not installed")
 
@@ -160,29 +168,49 @@ class OCREngine:
         return {"text": "", "words": [], "language": "en"}
 
     def _detect_language(self, text: str) -> str:
-        """Simple script-based language detection."""
         if not text.strip():
             return "en"
+
+        # Script-based detection first
+        devanagari = sum(1 for c in text if "\u0900" <= c <= "\u097F")
+        arabic     = sum(1 for c in text if "\u0600" <= c <= "\u06FF")
+        cjk        = sum(1 for c in text if "\u4E00" <= c <= "\u9FFF")
+        total      = max(len(text), 1)
+
+        if devanagari / total > 0.05: return "hi"
+        if arabic / total > 0.05:     return "ar"
+        if cjk / total > 0.1:         return "zh"
+
+        # French keyword detection (reliable since langdetect fails on short OCR text)
+        french_keywords = ["janvier","février","mars","avril","mai","juin","juillet",
+                        "août","septembre","octobre","novembre","décembre",
+                        "juil","facture","montant","livraison","paiement",
+                        "rue","total","remise","quantité"]
+        text_lower = text.lower()
+        french_hits = sum(1 for kw in french_keywords if kw in text_lower)
+        if french_hits >= 2:
+            return "fr"
+
+        # German keyword detection
+        german_keywords = ["rechnung","mwst","mehrwertsteuer","januar","februar",
+                        "märz","straße","gesamt","steuer"]
+        german_hits = sum(1 for kw in german_keywords if kw in text_lower)
+        if german_hits >= 2:
+            return "de"
+        spanish_keywords = ["factura","enero","febrero","marzo","abril","mayo","junio",
+                            "julio","agosto","septiembre","octubre","noviembre","diciembre",
+                            "total","subtotal","impuesto","descuento","pago","proveedor"]
+        spanish_hits = sum(1 for kw in spanish_keywords if kw in text_lower)
+        if spanish_hits >= 2:
+            return "es"
+
+        # langdetect as final fallback
         try:
             from langdetect import detect
-            lang = detect(text)
-            return lang
+            return detect(text)
         except Exception:
-            pass
-
-        # Fallback: script detection
-        devanagari = sum(1 for c in text if "\u0900" <= c <= "\u097F")
-        arabic = sum(1 for c in text if "\u0600" <= c <= "\u06FF")
-        cjk = sum(1 for c in text if "\u4E00" <= c <= "\u9FFF")
-        total = max(len(text), 1)
-
-        if devanagari / total > 0.1:
-            return "hi"
-        if arabic / total > 0.1:
-            return "ar"
-        if cjk / total > 0.1:
-            return "zh"
-        return "en"
+            return "en"
+        
 
     def _flag_damaged_words(self, words: list, damaged_regions: list) -> list:
         """Mark words whose bounding box overlaps with a damaged region."""
