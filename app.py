@@ -93,13 +93,7 @@ with st.sidebar:
     st.caption("Stores past invoices for reconstruction")
 
     st.divider()
-    st.markdown("""
-    **GenAI Units Coverage:**
-    - 🧠 Unit 1: LLM Extraction (GPT-4o / Gemini)
-    - 📝 Unit 2: Prompt Eng + RAG
-    - 👁️ Unit 3: Multimodal + Agents
-    - 🔧 Unit 4: LoRA Fine-tuning
-    """)
+    
 
 
 # ── Build Config ──────────────────────────────────────────────────────────────
@@ -161,13 +155,19 @@ with tab1:
 
     # ── Run Pipeline ──────────────────────────────────────────────────────────
     if uploaded_file and run_btn:
-        with tempfile.NamedTemporaryFile(suffix=Path(uploaded_file.name).suffix, delete=False) as tmp:
+        suffix = Path(uploaded_file.name).suffix.lower()
+        if suffix not in ['.jpg', '.jpeg', '.png']:
+            suffix = '.jpg'
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            uploaded_file.seek(0)
             tmp.write(uploaded_file.read())
+            tmp.flush()
             tmp_path = tmp.name
 
         # Simulate damage if requested
         if simulate_damage:
             _simulate_damage_on_image(tmp_path, damage_type)
+            time.sleep(0.2)  # ensure file write completes
 
         with st.spinner("⚙️ Running 7-stage pipeline..."):
             progress = st.progress(0)
@@ -202,7 +202,7 @@ with tab1:
                 st.error(f"Pipeline error: {e}")
                 st.exception(e)
 
-        os.unlink(tmp_path)
+    
 
 
 def _simulate_damage_on_image(image_path: str, damage_type: str):
@@ -310,7 +310,7 @@ with tab2:
                 }
                 return colors.get(val, "")
 
-            styled = df.style.applymap(style_source, subset=["Source"])
+            styled = df.style.map(style_source, subset=["Source"])
             st.dataframe(styled, use_container_width=True, hide_index=True)
 
         # Validation
