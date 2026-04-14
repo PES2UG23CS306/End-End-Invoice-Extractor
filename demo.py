@@ -181,7 +181,6 @@ def simulate_damage(image_path: str, damage_type: str) -> str:
     Image.fromarray(arr).save(out_path, quality=95)
     return out_path
  
- 
 def main():
     parser = argparse.ArgumentParser(description="Invoice Extractor Demo")
     parser.add_argument("--image", help="Path to invoice image (default: create synthetic)", default=None)

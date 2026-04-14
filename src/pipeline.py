@@ -1,14 +1,3 @@
-"""
-End-to-End Multi-Language Invoice Extractor
-Main Pipeline Orchestrator
-
-Covers all 4 GenAI Units:
-  Unit 1 - LLMs (GPT-4o / Gemini for extraction)
-  Unit 2 - Prompt Engineering + RAG (vendor DB, field reconstruction)
-  Unit 3 - Multimodal LLMs + Agents (damage detection, multi-agent validation)
-  Unit 4 - Fine-tuning hooks (LoRA fine-tuned model integration)
-"""
-
 import os
 import json
 import time
@@ -25,6 +14,7 @@ from .llm_extractor import LLMExtractor
 from .rag_reconstructor import RAGReconstructor
 from .validator import InvoiceValidator
 from .output_generator import OutputGenerator
+from .reconstruction_engine import InvoiceReconstructionEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -34,11 +24,11 @@ logger = logging.getLogger(__name__)
 class ExtractionResult:
     """Final structured output of the pipeline."""
     invoice_id: str
-    fields: dict                          # extracted/inferred fields
-    confidence_scores: dict               # per-field confidence 0.0-1.0
-    field_sources: dict                   # "EXTRACTED" | "INFERRED" | "RECONSTRUCTED"
-    damaged_regions: list                 # bounding boxes of detected damage
-    validation_report: dict               # math checks, cross-field checks
+    fields: dict
+    confidence_scores: dict
+    field_sources: dict
+    damaged_regions: list
+    validation_report: dict
     processing_time_seconds: float
     language_detected: str
     raw_ocr_text: str
@@ -49,14 +39,6 @@ class InvoiceExtractionPipeline:
     """
     7-stage pipeline for robust invoice extraction,
     including partial/folded/damaged document reconstruction.
-
-    Stage 1: Preprocessing & Damage Detection
-    Stage 2: OCR Extraction
-    Stage 3: LLM Field Extraction (Prompt Engineering)
-    Stage 4: RAG-based Missing Field Reconstruction
-    Stage 5: Mathematical & Logical Validation
-    Stage 6: Hallucination Guard + Confidence Scoring
-    Stage 7: Output Generation
     """
 
     def __init__(self, config: dict):
@@ -73,6 +55,7 @@ class InvoiceExtractionPipeline:
             vector_store_path=config.get("vector_store_path", "./data/vendor_db"),
         )
         self.validator = InvoiceValidator()
+        self.reconstruction_engine = InvoiceReconstructionEngine()
         self.output_generator = OutputGenerator(
             output_dir=config.get("output_dir", "./outputs")
         )
@@ -89,7 +72,7 @@ class InvoiceExtractionPipeline:
         image = Image.open(image_path).convert("RGB")
         damage_report = self.damage_detector.analyze(image)
         damaged_regions = damage_report.get("damaged_regions", [])
-        damage_severity = damage_report.get("severity", "none")  # none | low | medium | high
+        damage_severity = damage_report.get("severity", "none")
         logger.info(f"  Damage severity: {damage_severity}, regions: {len(damaged_regions)}")
 
         # ── Stage 2: OCR ───────────────────────────────────────────────────
@@ -131,15 +114,34 @@ class InvoiceExtractionPipeline:
         else:
             logger.info("  No missing fields detected — skipping RAG reconstruction")
 
-        # ── Stage 5: Mathematical Validation ──────────────────────────────
-        logger.info("Stage 5: Mathematical & Logical Validation")
-        validation_report = self.validator.validate(extracted_fields, field_sources)
-        if validation_report.get("math_corrections"):
-            for field_name, corrected_value in validation_report["math_corrections"].items():
-                extracted_fields[field_name] = corrected_value
-                field_sources[field_name] = "INFERRED"
-                field_confidences[field_name] = 0.85
-                logger.info(f"  Math correction applied: {field_name} = {corrected_value}")
+        # ── Stage 5: Reconstruction + Mathematical Validation ─────────────
+        logger.info("Stage 5: Reconstruction + Mathematical Validation")
+
+        recon_result = self.reconstruction_engine.reconstruct(
+            fields=extracted_fields,
+            field_sources=field_sources,
+            confidence_scores=field_confidences,
+            damaged_regions=damaged_regions,
+            line_items=extracted_fields.get("line_items", []),
+        )
+
+        extracted_fields = recon_result["fields"]
+        field_sources = recon_result["field_sources"]
+        field_confidences = recon_result["confidence_scores"]
+        validation_report = recon_result["validation_report"]
+
+        logger.info(f"  Validation checks: {validation_report.get('math_checks', {})}")
+
+        # Optional extra validator pass
+        try:
+            extra_validation = self.validator.validate(extracted_fields, field_sources)
+            if extra_validation.get("warnings"):
+                validation_report.setdefault("warnings", [])
+                for warning in extra_validation["warnings"]:
+                    if warning not in validation_report["warnings"]:
+                        validation_report["warnings"].append(warning)
+        except Exception as e:
+            logger.warning(f"  Extra validator pass failed: {e}")
 
         # ── Stage 6: Hallucination Guard ───────────────────────────────────
         logger.info("Stage 6: Hallucination Guard")
@@ -147,7 +149,8 @@ class InvoiceExtractionPipeline:
         for k, v in extracted_fields.items():
             confidence = field_confidences.get(k, 1.0)
             source = field_sources.get(k, "EXTRACTED")
-            if isinstance(confidence, (int, float)) and confidence < 0.4 and source != "EXTRACTED":
+
+            if isinstance(confidence, (int, float)) and confidence < 0.25 and source not in ("EXTRACTED", "RECONSTRUCTED"):
                 final_fields[k] = None
                 field_sources[k] = "LOW_CONFIDENCE"
                 errors.append(f"Field '{k}' dropped: confidence {confidence:.2f} too low")
