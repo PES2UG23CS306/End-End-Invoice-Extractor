@@ -159,8 +159,11 @@ def simulate_damage(image_path: str, damage_type: str) -> str:
  
     if damage_type == "fold_horizontal":
         mid = h // 2
-        arr[mid - 4:mid + 4, :] = 245
-        arr[mid + 4:mid + 50, :] = 252
+
+        arr[mid - 3:mid + 3, :] = 80
+        arr[mid - 20:mid - 3, :] = 210
+        arr[mid + 3:mid + 25, :] = 240
+
         print(f"  Applied: horizontal fold at y={mid}")
  
     elif damage_type == "fold_vertical":
