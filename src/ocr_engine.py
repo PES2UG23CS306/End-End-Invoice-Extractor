@@ -6,6 +6,8 @@ Supports: Tesseract, EasyOCR, Azure Form Recognizer (fallback chain)
 
 import os
 import logging
+import re
+import unicodedata
 from typing import Optional
 from pathlib import Path
 import numpy as np
@@ -181,33 +183,69 @@ class OCREngine:
         if arabic / total > 0.05:     return "ar"
         if cjk / total > 0.1:         return "zh"
 
-        # French keyword detection (reliable since langdetect fails on short OCR text)
-        french_keywords = ["janvier","février","mars","avril","mai","juin","juillet",
-                        "août","septembre","octobre","novembre","décembre",
-                        "juil","facture","montant","livraison","paiement",
-                        "rue","total","remise","quantité"]
-        text_lower = text.lower()
-        french_hits = sum(1 for kw in french_keywords if kw in text_lower)
-        if french_hits >= 2:
-            return "fr"
+        # Latin-script heuristic detection with word-level matching.
+        # This avoids false positives from substring hits (e.g., "email" containing "mai").
+        normalized = unicodedata.normalize("NFKD", text.lower())
+        normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+        tokens = re.findall(r"[a-z]+", normalized)
+        token_set = set(tokens)
 
-        # German keyword detection
-        german_keywords = ["rechnung","mwst","mehrwertsteuer","januar","februar",
-                        "märz","straße","gesamt","steuer"]
-        german_hits = sum(1 for kw in german_keywords if kw in text_lower)
-        if german_hits >= 2:
-            return "de"
-        spanish_keywords = ["factura","enero","febrero","marzo","abril","mayo","junio",
-                            "julio","agosto","septiembre","octubre","noviembre","diciembre",
-                            "total","subtotal","impuesto","descuento","pago","proveedor"]
-        spanish_hits = sum(1 for kw in spanish_keywords if kw in text_lower)
-        if spanish_hits >= 2:
-            return "es"
+        fr_strong = {
+            "facture", "montant", "livraison", "paiement", "remise", "quantite", "fournisseur", "echeance"
+        }
+        fr_months = {
+            "janvier", "fevrier", "mars", "avril", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"
+        }
+
+        de_strong = {
+            "rechnung", "mwst", "mehrwertsteuer", "steuer", "gesamt", "betrag", "kunde", "lieferung", "zahlung", "faellig", "strasse"
+        }
+        de_months = {
+            "januar", "februar", "marz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"
+        }
+
+        es_strong = {
+            "factura", "impuesto", "descuento", "proveedor", "direccion", "cantidad", "vencimiento", "importe", "iva"
+        }
+        es_months = {
+            "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+        }
+
+        fr_strong_hits = len(token_set & fr_strong)
+        fr_month_hits = len(token_set & fr_months)
+        de_strong_hits = len(token_set & de_strong)
+        de_month_hits = len(token_set & de_months)
+        es_strong_hits = len(token_set & es_strong)
+        es_month_hits = len(token_set & es_months)
+
+        fr_score = 2 * fr_strong_hits + fr_month_hits
+        de_score = 2 * de_strong_hits + de_month_hits
+        es_score = 2 * es_strong_hits + es_month_hits
+
+        candidate_scores = {"fr": fr_score, "de": de_score, "es": es_score}
+        best_lang = max(candidate_scores, key=candidate_scores.get)
+        best_score = candidate_scores[best_lang]
+
+        # Require strong evidence before choosing FR/DE/ES.
+        if best_score >= 3:
+            if best_lang == "fr" and (fr_strong_hits >= 2 or (fr_strong_hits >= 1 and fr_month_hits >= 1)):
+                return "fr"
+            if best_lang == "de" and (de_strong_hits >= 2 or (de_strong_hits >= 1 and de_month_hits >= 1)):
+                return "de"
+            if best_lang == "es" and (es_strong_hits >= 2 or (es_strong_hits >= 1 and es_month_hits >= 1)):
+                return "es"
+
+        # English fallback for mostly Latin text when other language signals are weak.
+        if tokens and best_score < 3:
+            return "en"
 
         # langdetect as final fallback
         try:
             from langdetect import detect
-            return detect(text)
+            detected = detect(text)
+            if detected in ("fr", "de", "es") and best_score < 3:
+                return "en"
+            return detected
         except Exception:
             return "en"
         
